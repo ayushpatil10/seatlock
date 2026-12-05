@@ -38,14 +38,15 @@ public class BookingService {
 
     @Transactional
     public Booking createBooking(Booking booking) {
-        
+
         // 1. Idempotency Check Requirements
         if (booking.getIdempotencyKey() == null || booking.getIdempotencyKey().trim().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency key is required");
         }
 
         // Fast path query (non-blocking)
-        java.util.Optional<Booking> existingBooking = bookingRepository.findByIdempotencyKey(booking.getIdempotencyKey());
+        java.util.Optional<Booking> existingBooking = bookingRepository
+                .findByIdempotencyKey(booking.getIdempotencyKey());
         if (existingBooking.isPresent()) {
             return existingBooking.get();
         }
@@ -53,9 +54,10 @@ public class BookingService {
         // Find the seat by seatId with Pessimistic Lock
         Seat seat = seatRepository.findByIdForUpdate(booking.getSeatId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found"));
-        
+
         // 2. Double-check Idempotency after acquiring the DB lock.
-        // If two equivalent requests hit this exact line sequentially, the latter safely escapes natively!
+        // If two equivalent requests hit this exact line sequentially, the latter
+        // safely escapes natively!
         existingBooking = bookingRepository.findByIdempotencyKey(booking.getIdempotencyKey());
         if (existingBooking.isPresent()) {
             return existingBooking.get();
@@ -70,30 +72,31 @@ public class BookingService {
         if (!seat.getEventId().equals(booking.getEventId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Seat does not belong to this event");
         }
-        
+
         // Check whether the seat is already booked
         if (!"AVAILABLE".equals(seat.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Seat is already booked");
         }
-        
+
         // Attempt the Redis lock
         boolean locked = seatLockService.lockSeat(booking.getSeatId());
         if (!locked) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Seat is already locked");
         }
-        
+
         // Update seat status
         seat.setStatus("BOOKED");
         seatRepository.save(seat);
 
         // Booking fields: id, seatId, eventId, status, createdAt, idempotencyKey
         booking.setStatus("PENDING");
-        
+
         try {
             return bookingRepository.saveAndFlush(booking);
         } catch (org.springframework.dao.DataIntegrityViolationException e) {
             // Transaction is marked for rollback! Do not attempt further DB queries.
-            // Absolute catch-all safety net for completely different seatIds using identically malformed Idempotency constraints
+            // Absolute catch-all safety net for completely different seatIds using
+            // identically malformed Idempotency constraints
             seatLockService.unlockSeat(booking.getSeatId());
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Concurrent idempotency conflict detected");
         }
@@ -103,7 +106,7 @@ public class BookingService {
         return bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Booking not found"));
     }
-    
+
     @Transactional
     public Booking confirmBooking(Integer bookingId) {
         Booking booking = bookingRepository.findByIdForUpdate(bookingId)
@@ -114,26 +117,30 @@ public class BookingService {
         }
 
         if (booking.getCreatedAt() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Booking creation timestamp is missing; cannot confirm hold");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Booking creation timestamp is missing; cannot confirm hold");
         }
 
         if (booking.getCreatedAt().plusMinutes(10).isBefore(java.time.LocalDateTime.now())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Booking hold has expired");
         }
 
-        // Acquire the associated seat with Pessimistic Lock to serialize concurrent confirmation/cancellation operations for this seat
+        // Acquire the associated seat with Pessimistic Lock to serialize concurrent
+        // confirmation/cancellation operations for this seat
         Seat seat = seatRepository.findByIdForUpdate(booking.getSeatId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found"));
 
-        // Protect against double-selling: verify no other booking has already CONFIRMED this seat
-        if (bookingRepository.existsBySeatIdAndStatusInAndIdNot(booking.getSeatId(), List.of("CONFIRMED"), booking.getId())) {
+        // Protect against double-selling: verify no other booking has already CONFIRMED
+        // this seat
+        if (bookingRepository.existsBySeatIdAndStatusInAndIdNot(booking.getSeatId(), List.of("CONFIRMED"),
+                booking.getId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Seat is already confirmed by another booking");
         }
 
         booking.setStatus("CONFIRMED");
         return bookingRepository.save(booking);
     }
-    
+
     @Transactional
     public Booking expireBooking(Integer bookingId) {
         Booking booking = bookingRepository.findByIdForUpdate(bookingId)
@@ -144,8 +151,10 @@ public class BookingService {
         }
 
         // If createdAt is present, enforce the 10-minute hold window.
-        // If createdAt is null (legacy untimestamped booking), treat hold as expired so it can reach terminal state.
-        if (booking.getCreatedAt() != null && booking.getCreatedAt().plusMinutes(10).isAfter(java.time.LocalDateTime.now())) {
+        // If createdAt is null (legacy untimestamped booking), treat hold as expired so
+        // it can reach terminal state.
+        if (booking.getCreatedAt() != null
+                && booking.getCreatedAt().plusMinutes(10).isAfter(java.time.LocalDateTime.now())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Booking hold period has not yet expired");
         }
 
@@ -154,7 +163,8 @@ public class BookingService {
 
         booking.setStatus("EXPIRED");
 
-        // Check if another active booking (CONFIRMED or PENDING) still references this seat
+        // Check if another active booking (CONFIRMED or PENDING) still references this
+        // seat
         boolean hasOtherActiveBooking = bookingRepository.existsBySeatIdAndStatusInAndIdNot(
                 seat.getId(), ACTIVE_BOOKING_STATUSES, booking.getId());
 
@@ -202,7 +212,8 @@ public class BookingService {
         // Change booking status to CANCELLED
         booking.setStatus("CANCELLED");
 
-        // Check if another active booking (CONFIRMED or PENDING) still references this seat
+        // Check if another active booking (CONFIRMED or PENDING) still references this
+        // seat
         boolean hasOtherActiveBooking = bookingRepository.existsBySeatIdAndStatusInAndIdNot(
                 seat.getId(), ACTIVE_BOOKING_STATUSES, booking.getId());
 

@@ -430,7 +430,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(true);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(true);
         when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Booking result = bookingService.expireBooking(1);
@@ -450,7 +451,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(true);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(true);
         when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Booking result = bookingService.expireBooking(1);
@@ -469,7 +471,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pendingNullTime));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(false);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(false);
         when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Booking result = bookingService.expireBooking(1);
@@ -488,7 +491,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pendingNullTime));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(true);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(true);
         when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Booking result = bookingService.expireBooking(1);
@@ -661,7 +665,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(true);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(true);
 
         Booking savedBooking = new Booking(1, 1, 10, "CANCELLED", null, "key-cancel-conf");
         when(bookingRepository.save(any(Booking.class))).thenReturn(savedBooking);
@@ -682,7 +687,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(true);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(true);
 
         Booking savedBooking = new Booking(1, 1, 10, "CANCELLED", null, "key-cancel-pend");
         when(bookingRepository.save(any(Booking.class))).thenReturn(savedBooking);
@@ -703,7 +709,8 @@ class BookingServiceTest {
 
         when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
         when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(bookedSeat));
-        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1)).thenReturn(false);
+        when(bookingRepository.existsBySeatIdAndStatusInAndIdNot(1, List.of("CONFIRMED", "PENDING"), 1))
+                .thenReturn(false);
 
         Booking savedBooking = new Booking(1, 1, 10, "CANCELLED", null, "key-cancel-clean");
         when(bookingRepository.save(any(Booking.class))).thenReturn(savedBooking);
