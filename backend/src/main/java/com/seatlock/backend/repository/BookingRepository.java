@@ -24,4 +24,8 @@ public interface BookingRepository extends JpaRepository<Booking, Integer> {
     Optional<Booking> findByIdempotencyKey(String idempotencyKey);
 
     boolean existsBySeatIdAndStatusInAndIdNot(Integer seatId, Collection<String> statuses, Integer id);
+
+    boolean existsBySeatIdAndStatusIn(Integer seatId, Collection<String> statuses);
+
+    boolean existsBySeatIdAndLockTokenAndStatusIn(Integer seatId, String lockToken, Collection<String> statuses);
 }

@@ -1,8 +1,10 @@
 package com.seatlock.backend.service;
 
 import com.seatlock.backend.model.Seat;
+import com.seatlock.backend.repository.BookingRepository;
 import com.seatlock.backend.repository.EventRepository;
 import com.seatlock.backend.repository.SeatRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -11,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class SeatService {
@@ -18,14 +21,18 @@ public class SeatService {
     private final SeatRepository seatRepository;
     private final SeatLockService seatLockService;
     private final EventRepository eventRepository;
+    private final BookingRepository bookingRepository;
 
+    @Autowired
     public SeatService(
             SeatRepository seatRepository,
             SeatLockService seatLockService,
-            EventRepository eventRepository) {
-        this.seatRepository = seatRepository;
-        this.seatLockService = seatLockService;
-        this.eventRepository = eventRepository;
+            EventRepository eventRepository,
+            BookingRepository bookingRepository) {
+        this.seatRepository = Objects.requireNonNull(seatRepository, "seatRepository must not be null");
+        this.seatLockService = Objects.requireNonNull(seatLockService, "seatLockService must not be null");
+        this.eventRepository = Objects.requireNonNull(eventRepository, "eventRepository must not be null");
+        this.bookingRepository = Objects.requireNonNull(bookingRepository, "bookingRepository must not be null");
     }
 
     public List<Seat> getSeatsByEventId(Integer eventId) {
@@ -128,16 +135,18 @@ public class SeatService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "seatId must be a positive integer");
         }
 
-        Seat seat = seatRepository.findById(seatId)
+        Seat seat = seatRepository.findByIdForUpdate(seatId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found with ID " + seatId));
 
         // Release an expired lock
+        String expiredSeatToken = null;
         if ("LOCKED".equals(seat.getStatus())
                 && seat.getLockedUntil() != null
                 && seat.getLockedUntil().isBefore(java.time.LocalDateTime.now())) {
-
+            expiredSeatToken = seat.getLockToken();
             seat.setStatus("AVAILABLE");
             seat.setLockedUntil(null);
+            seat.setLockToken(null);
             seatRepository.saveAndFlush(seat);
         }
 
@@ -146,19 +155,24 @@ public class SeatService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Seat is not available");
         }
 
-        boolean locked = seatLockService.lockSeat(seatId);
+        String lockToken = SeatLockCoordinator.acquireOrReclaimLock(
+                seatLockService, bookingRepository, seatId, expiredSeatToken);
 
-        if (!locked) {
+        if (lockToken == null) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Seat is currently being locked by another user"
             );
         }
 
+        // Release the Redis lock if this transaction rolls back or fails on commit
+        TransactionLockSynchronizer.registerRollbackRelease(seatLockService, seatId, lockToken);
+
         seat.setStatus("LOCKED");
         seat.setLockedUntil(
                 java.time.LocalDateTime.now().plusMinutes(10)
         );
+        seat.setLockToken(lockToken);
 
         return seatRepository.saveAndFlush(seat);
     }

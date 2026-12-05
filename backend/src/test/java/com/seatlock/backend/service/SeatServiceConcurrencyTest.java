@@ -1,6 +1,7 @@
 package com.seatlock.backend.service;
 
 import com.seatlock.backend.model.Seat;
+import com.seatlock.backend.repository.BookingRepository;
 import com.seatlock.backend.repository.EventRepository;
 import com.seatlock.backend.repository.SeatRepository;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,9 @@ class SeatServiceConcurrencyTest {
 
     @Mock
     private EventRepository eventRepository;
+
+    @Mock
+    private BookingRepository bookingRepository;
 
     @InjectMocks
     private SeatService seatService;

@@ -1,6 +1,7 @@
 package com.seatlock.backend.service;
 
 import com.seatlock.backend.model.Seat;
+import com.seatlock.backend.repository.BookingRepository;
 import com.seatlock.backend.repository.EventRepository;
 import com.seatlock.backend.repository.SeatRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +12,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
@@ -33,6 +39,9 @@ class SeatServiceTest {
 
     @Mock
     private EventRepository eventRepository;
+
+    @Mock
+    private BookingRepository bookingRepository;
 
     @InjectMocks
     private SeatService seatService;
@@ -264,15 +273,23 @@ class SeatServiceTest {
 
     @Test
     void lockSeat_success() {
-        when(seatRepository.findById(1)).thenReturn(Optional.of(sampleSeat));
-        when(seatLockService.lockSeat(1)).thenReturn(true);
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn("seat-token-1");
         when(seatRepository.saveAndFlush(any(Seat.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        Seat locked = seatService.lockSeat(1);
+        TestTxManager txManager = new TestTxManager(false);
+        TransactionTemplate template = new TransactionTemplate(txManager);
 
+        Seat locked = template.execute(status -> seatService.lockSeat(1));
+
+        assertNotNull(locked);
         assertEquals("LOCKED", locked.getStatus());
+        assertEquals("seat-token-1", locked.getLockToken());
         assertNotNull(locked.getLockedUntil());
-        verify(seatLockService).lockSeat(1);
+        verify(seatRepository).findByIdForUpdate(1);
+        verify(seatRepository, never()).findById(anyInt());
+        verify(seatLockService).acquireLock(1);
+        verify(seatLockService, never()).releaseLock(anyInt(), anyString());
     }
 
     @Test
@@ -284,7 +301,7 @@ class SeatServiceTest {
 
     @Test
     void lockSeat_seatNotFound_throws404() {
-        when(seatRepository.findById(99)).thenReturn(Optional.empty());
+        when(seatRepository.findByIdForUpdate(99)).thenReturn(Optional.empty());
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> seatService.lockSeat(99));
@@ -294,7 +311,7 @@ class SeatServiceTest {
     @Test
     void lockSeat_seatNotAvailable_throws409() {
         sampleSeat.setStatus("BOOKED");
-        when(seatRepository.findById(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> seatService.lockSeat(1));
@@ -303,12 +320,129 @@ class SeatServiceTest {
 
     @Test
     void lockSeat_redisLockFails_throws409() {
-        when(seatRepository.findById(1)).thenReturn(Optional.of(sampleSeat));
-        when(seatLockService.lockSeat(1)).thenReturn(false);
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn(null);
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> seatService.lockSeat(1));
         assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+    }
+
+    @Test
+    void lockSeat_withoutActiveTransaction_releasesRedisLockAndThrowsIllegalStateException() {
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn("seat-token-no-tx");
+
+        assertThrows(IllegalStateException.class, () -> seatService.lockSeat(1));
+
+        verify(seatLockService, times(1)).releaseLock(1, "seat-token-no-tx");
+        verify(seatRepository, never()).saveAndFlush(any(Seat.class));
+    }
+
+    @Test
+    void lockSeat_reclaimsExpiredSeatToken_succeeds() {
+        sampleSeat.setStatus("LOCKED");
+        sampleSeat.setLockedUntil(LocalDateTime.now().minusMinutes(1));
+        sampleSeat.setLockToken("expired-seat-token");
+
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn(null);
+        when(bookingRepository.existsBySeatIdAndStatusIn(1, List.of("CONFIRMED", "PENDING"))).thenReturn(false);
+        when(seatLockService.getLockToken(1)).thenReturn("expired-seat-token");
+        when(seatLockService.compareAndReplaceLock(1, "expired-seat-token")).thenReturn("fresh-seat-token");
+        when(seatRepository.saveAndFlush(any(Seat.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        TestTxManager txManager = new TestTxManager(false);
+        TransactionTemplate template = new TransactionTemplate(txManager);
+
+        Seat locked = template.execute(status -> seatService.lockSeat(1));
+
+        assertNotNull(locked);
+        assertEquals("LOCKED", locked.getStatus());
+        assertEquals("fresh-seat-token", locked.getLockToken());
+        verify(seatLockService).compareAndReplaceLock(1, "expired-seat-token");
+    }
+
+    @Test
+    void lockSeat_transactionRollback_releasesRedisLock() {
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn("seat-token-rb");
+        when(seatRepository.saveAndFlush(any(Seat.class)))
+                .thenThrow(new RuntimeException("Simulated DB write failure"));
+
+        TestTxManager txManager = new TestTxManager(false);
+        TransactionTemplate template = new TransactionTemplate(txManager);
+
+        assertThrows(RuntimeException.class,
+                () -> template.execute(status -> seatService.lockSeat(1)));
+
+        verify(seatLockService, times(1)).releaseLock(1, "seat-token-rb");
+        assertEquals(1, txManager.rollbackCount);
+    }
+
+    @Test
+    void lockSeat_transactionCommitFailure_releasesRedisLock() {
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn("seat-token-cf");
+        when(seatRepository.saveAndFlush(any(Seat.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        TestTxManager txManager = new TestTxManager(true);
+        TransactionTemplate template = new TransactionTemplate(txManager);
+
+        assertThrows(TransactionSystemException.class,
+                () -> template.execute(status -> seatService.lockSeat(1)));
+
+        verify(seatLockService, times(1)).releaseLock(1, "seat-token-cf");
+    }
+
+    @Test
+    void lockSeat_transactionCommitSuccess_retainsRedisLock() {
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(sampleSeat));
+        when(seatLockService.acquireLock(1)).thenReturn("seat-token-ok");
+        when(seatRepository.saveAndFlush(any(Seat.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        TestTxManager txManager = new TestTxManager(false);
+        TransactionTemplate template = new TransactionTemplate(txManager);
+
+        Seat locked = template.execute(status -> seatService.lockSeat(1));
+
+        assertNotNull(locked);
+        assertEquals("LOCKED", locked.getStatus());
+        assertEquals("seat-token-ok", locked.getLockToken());
+        verify(seatLockService, never()).releaseLock(anyInt(), anyString());
+        assertEquals(1, txManager.commitCount);
+    }
+
+    private static class TestTxManager extends AbstractPlatformTransactionManager {
+        private final boolean failOnCommit;
+        private int commitCount = 0;
+        private int rollbackCount = 0;
+
+        private TestTxManager(boolean failOnCommit) {
+            this.failOnCommit = failOnCommit;
+        }
+
+        @Override
+        protected Object doGetTransaction() {
+            return new Object();
+        }
+
+        @Override
+        protected void doBegin(Object transaction, TransactionDefinition definition) {
+        }
+
+        @Override
+        protected void doCommit(DefaultTransactionStatus status) {
+            if (failOnCommit) {
+                throw new TransactionSystemException("Simulated commit failure");
+            }
+            commitCount++;
+        }
+
+        @Override
+        protected void doRollback(DefaultTransactionStatus status) {
+            rollbackCount++;
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package com.seatlock.backend.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 
 @Entity
@@ -24,6 +25,9 @@ public class Seat {
     private String status;
 
     private java.time.LocalDateTime lockedUntil;
+
+    @JsonIgnore
+    private String lockToken;
 
     public Seat() {
     }
@@ -69,5 +73,13 @@ public class Seat {
 
     public void setLockedUntil(java.time.LocalDateTime lockedUntil) {
         this.lockedUntil = lockedUntil;
+    }
+
+    public String getLockToken() {
+        return lockToken;
+    }
+
+    public void setLockToken(String lockToken) {
+        this.lockToken = lockToken;
     }
 }

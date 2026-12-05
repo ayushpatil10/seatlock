@@ -7,60 +7,82 @@ import com.seatlock.backend.repository.EventRepository;
 import com.seatlock.backend.repository.SeatRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 
 @Service
 public class BookingService {
 
     private static final Logger log = LoggerFactory.getLogger(BookingService.class);
-    private static final List<String> ACTIVE_BOOKING_STATUSES = List.of("CONFIRMED", "PENDING");
+    private static final List<String> ACTIVE_BOOKING_STATUSES = SeatLockCoordinator.ACTIVE_BOOKING_STATUSES;
 
     private final BookingRepository bookingRepository;
     private final SeatRepository seatRepository;
     private final SeatLockService seatLockService;
     private final EventRepository eventRepository;
+    private final TransactionTemplate transactionTemplate;
 
+    @Autowired
     public BookingService(
             BookingRepository bookingRepository,
             SeatRepository seatRepository,
             SeatLockService seatLockService,
-            EventRepository eventRepository) {
-        this.bookingRepository = bookingRepository;
-        this.seatRepository = seatRepository;
-        this.seatLockService = seatLockService;
-        this.eventRepository = eventRepository;
+            EventRepository eventRepository,
+            PlatformTransactionManager transactionManager) {
+        this.bookingRepository = Objects.requireNonNull(bookingRepository, "bookingRepository must not be null");
+        this.seatRepository = Objects.requireNonNull(seatRepository, "seatRepository must not be null");
+        this.seatLockService = Objects.requireNonNull(seatLockService, "seatLockService must not be null");
+        this.eventRepository = Objects.requireNonNull(eventRepository, "eventRepository must not be null");
+        Objects.requireNonNull(transactionManager, "transactionManager must not be null");
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
     public Booking createBooking(Booking booking) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "createBooking() must not be invoked inside an active outer transaction");
+        }
+
+        if (booking == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Booking must not be null");
+        }
 
         // 1. Idempotency Check Requirements
         if (booking.getIdempotencyKey() == null || booking.getIdempotencyKey().trim().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency key is required");
         }
 
-        // Fast path query (non-blocking)
-        java.util.Optional<Booking> existingBooking = bookingRepository
+        // Fast-path query executed OUTSIDE the write transaction so InnoDB REPEATABLE_READ
+        // does not establish an MVCC read view before acquiring the pessimistic seat lock.
+        Optional<Booking> existingBooking = bookingRepository
                 .findByIdempotencyKey(booking.getIdempotencyKey());
         if (existingBooking.isPresent()) {
-            return existingBooking.get();
+            return validateAndReturnExistingBooking(existingBooking.get(), booking);
         }
 
-        // Find the seat by seatId with Pessimistic Lock
+        return transactionTemplate.execute(status -> createBookingTransactional(booking));
+    }
+
+    private Booking createBookingTransactional(Booking booking) {
+        // Acquire the seat row lock FIRST so any subsequent non-locking read in this
+        // REPEATABLE_READ transaction establishes its snapshot after the lock holder commits.
         Seat seat = seatRepository.findByIdForUpdate(booking.getSeatId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found"));
 
         // 2. Double-check Idempotency after acquiring the DB lock.
-        // If two equivalent requests hit this exact line sequentially, the latter
-        // safely escapes natively!
-        existingBooking = bookingRepository.findByIdempotencyKey(booking.getIdempotencyKey());
+        Optional<Booking> existingBooking = bookingRepository.findByIdempotencyKey(booking.getIdempotencyKey());
         if (existingBooking.isPresent()) {
-            return existingBooking.get();
+            return validateAndReturnExistingBooking(existingBooking.get(), booking);
         }
 
         // Verify the event exists
@@ -78,28 +100,41 @@ public class BookingService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Seat is already booked");
         }
 
-        // Attempt the Redis lock
-        boolean locked = seatLockService.lockSeat(booking.getSeatId());
-        if (!locked) {
+        // Attempt the Redis lock (reclaiming stale locks from terminated bookings if safe)
+        String lockToken = SeatLockCoordinator.acquireOrReclaimLock(
+                seatLockService, bookingRepository, booking.getSeatId(), null);
+        if (lockToken == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Seat is already locked");
         }
 
+        // Release the Redis lock on ANY rollback/commit failure, while retaining it on commit
+        TransactionLockSynchronizer.registerRollbackRelease(seatLockService, booking.getSeatId(), lockToken);
+
         // Update seat status
         seat.setStatus("BOOKED");
+        seat.setLockToken(null);
         seatRepository.save(seat);
 
-        // Booking fields: id, seatId, eventId, status, createdAt, idempotencyKey
+        // Booking fields: id, seatId, eventId, status, createdAt, idempotencyKey, lockToken
         booking.setStatus("PENDING");
+        booking.setLockToken(lockToken);
 
         try {
             return bookingRepository.saveAndFlush(booking);
         } catch (org.springframework.dao.DataIntegrityViolationException e) {
-            // Transaction is marked for rollback! Do not attempt further DB queries.
-            // Absolute catch-all safety net for completely different seatIds using
-            // identically malformed Idempotency constraints
-            seatLockService.unlockSeat(booking.getSeatId());
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Concurrent idempotency conflict detected");
+            // Transaction is marked for rollback; afterCompletion synchronization releases the Redis lock.
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Concurrent idempotency conflict detected", e);
         }
+    }
+
+    private Booking validateAndReturnExistingBooking(Booking existing, Booking incoming) {
+        if (!Objects.equals(existing.getSeatId(), incoming.getSeatId())
+                || !Objects.equals(existing.getEventId(), incoming.getEventId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Idempotency key already used for a different seat or event");
+        }
+        return existing;
     }
 
     public Booking getBookingById(Integer bookingId) {
@@ -170,8 +205,9 @@ public class BookingService {
 
         if (!hasOtherActiveBooking) {
             seat.setStatus("AVAILABLE");
-            seatLockService.unlockSeat(seat.getId());
             seatRepository.save(seat);
+            TransactionLockSynchronizer.registerAfterCommitRelease(
+                    seatLockService, seat.getId(), booking.getLockToken());
         } else {
             log.warn("Seat ID {} has other active booking(s); not releasing seat upon expiry of booking ID {}",
                     seat.getId(), booking.getId());
@@ -221,11 +257,10 @@ public class BookingService {
             // Change seat status from BOOKED to AVAILABLE
             seat.setStatus("AVAILABLE");
 
-            // Release the Redis lock for that seat
-            seatLockService.unlockSeat(seat.getId());
-
-            // Save the seat transactionally
+            // Save the seat transactionally and release only this booking's lock token after DB commit
             seatRepository.save(seat);
+            TransactionLockSynchronizer.registerAfterCommitRelease(
+                    seatLockService, seat.getId(), booking.getLockToken());
         } else {
             log.warn("Seat ID {} has other active booking(s); not releasing seat upon cancellation of booking ID {}",
                     seat.getId(), booking.getId());
