@@ -1,5 +1,6 @@
 package com.seatlock.backend.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 
 import java.time.LocalDateTime;
@@ -22,6 +23,9 @@ public class Booking {
 
     @Column(unique = true)
     private String idempotencyKey;
+
+    @JsonIgnore
+    private String lockToken;
 
     public Booking() {
     }
@@ -78,6 +82,14 @@ public class Booking {
 
     public void setIdempotencyKey(String idempotencyKey) {
         this.idempotencyKey = idempotencyKey;
+    }
+
+    public String getLockToken() {
+        return lockToken;
+    }
+
+    public void setLockToken(String lockToken) {
+        this.lockToken = lockToken;
     }
 
     @PrePersist

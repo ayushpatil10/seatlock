@@ -1,22 +1,33 @@
 package com.seatlock.backend.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 
 @Entity
-@Table(name = "seats")
+@Table(
+    name = "seats",
+    uniqueConstraints = {
+        @UniqueConstraint(name = "uk_seats_event_seat_number", columnNames = {"event_id", "seat_number"})
+    }
+)
 public class Seat {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Integer id;
 
+    @Column(name = "event_id")
     private Integer eventId;
 
+    @Column(name = "seat_number")
     private String seatNumber;
 
     private String status;
 
     private java.time.LocalDateTime lockedUntil;
+
+    @JsonIgnore
+    private String lockToken;
 
     public Seat() {
     }
@@ -62,5 +73,13 @@ public class Seat {
 
     public void setLockedUntil(java.time.LocalDateTime lockedUntil) {
         this.lockedUntil = lockedUntil;
+    }
+
+    public String getLockToken() {
+        return lockToken;
+    }
+
+    public void setLockToken(String lockToken) {
+        this.lockToken = lockToken;
     }
 }
