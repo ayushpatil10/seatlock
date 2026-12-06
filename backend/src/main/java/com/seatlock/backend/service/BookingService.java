@@ -91,9 +91,7 @@ public class BookingService {
         }
 
         // Verify the seat belongs to the requested event
-        if (!seat.getEventId().equals(booking.getEventId())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Seat does not belong to this event");
-        }
+        validateSeatBelongsToEvent(seat, booking.getEventId());
 
         // Check whether the seat is already booked
         if (!"AVAILABLE".equals(seat.getStatus())) {
@@ -137,6 +135,12 @@ public class BookingService {
         return existing;
     }
 
+    private void validateSeatBelongsToEvent(Seat seat, Integer eventId) {
+        if (!Objects.equals(seat.getEventId(), eventId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Seat does not belong to this event");
+        }
+    }
+
     public Booking getBookingById(Integer bookingId) {
         return bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Booking not found"));
@@ -164,6 +168,8 @@ public class BookingService {
         // confirmation/cancellation operations for this seat
         Seat seat = seatRepository.findByIdForUpdate(booking.getSeatId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found"));
+
+        validateSeatBelongsToEvent(seat, booking.getEventId());
 
         // Protect against double-selling: verify no other booking has already CONFIRMED
         // this seat
@@ -195,6 +201,8 @@ public class BookingService {
 
         Seat seat = seatRepository.findByIdForUpdate(booking.getSeatId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found"));
+
+        validateSeatBelongsToEvent(seat, booking.getEventId());
 
         booking.setStatus("EXPIRED");
 
@@ -241,9 +249,7 @@ public class BookingService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found"));
 
         // Verify that the seat belongs to the booking's event
-        if (!seat.getEventId().equals(booking.getEventId())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Seat does not belong to this event");
-        }
+        validateSeatBelongsToEvent(seat, booking.getEventId());
 
         // Change booking status to CANCELLED
         booking.setStatus("CANCELLED");

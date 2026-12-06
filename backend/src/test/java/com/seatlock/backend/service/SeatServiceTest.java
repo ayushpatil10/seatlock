@@ -235,6 +235,71 @@ class SeatServiceTest {
     }
 
     @Test
+    void generateSeats_minimumBoundary_oneByOne_succeeds() {
+        when(eventRepository.existsById(1)).thenReturn(true);
+        when(seatRepository.findByEventId(1)).thenReturn(Collections.emptyList());
+        when(seatRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        List<Seat> generated = seatService.generateSeats(1, 1, 1);
+
+        assertEquals(1, generated.size());
+        assertEquals("A1", generated.get(0).getSeatNumber());
+    }
+
+    @Test
+    void generateSeats_maximumBoundary_maxRowsAndSeatsPerRow_generatesCleanLabelsWithoutOverflow() {
+        when(eventRepository.existsById(1)).thenReturn(true);
+        when(seatRepository.findByEventId(1)).thenReturn(Collections.emptyList());
+        when(seatRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        List<Seat> generated = seatService.generateSeats(
+                1, SeatService.MAX_ROWS, SeatService.MAX_SEATS_PER_ROW);
+
+        int expectedTotal = SeatService.MAX_ROWS * SeatService.MAX_SEATS_PER_ROW;
+        assertEquals(expectedTotal, generated.size());
+        assertEquals("A1", generated.get(0).getSeatNumber());
+        assertEquals("Z1", generated.get(25 * SeatService.MAX_SEATS_PER_ROW).getSeatNumber());
+        assertEquals("AA1", generated.get(26 * SeatService.MAX_SEATS_PER_ROW).getSeatNumber());
+        assertEquals("AZ" + SeatService.MAX_SEATS_PER_ROW, generated.get(expectedTotal - 1).getSeatNumber());
+    }
+
+    @Test
+    void generateSeats_rowsExceedingMax_throws400() {
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> seatService.generateSeats(1, SeatService.MAX_ROWS + 1, 5));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        assertTrue(ex.getReason().contains(String.valueOf(SeatService.MAX_ROWS)));
+        verify(seatRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void generateSeats_seatsPerRowExceedingMax_throws400() {
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> seatService.generateSeats(1, 5, SeatService.MAX_SEATS_PER_ROW + 1));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        assertTrue(ex.getReason().contains(String.valueOf(SeatService.MAX_SEATS_PER_ROW)));
+        verify(seatRepository, never()).saveAllAndFlush(any());
+    }
+
+    @Test
+    void generateSeats_zeroSeatsPerRowAndNegativeRows_throw400() {
+        ResponseStatusException zeroSeats = assertThrows(ResponseStatusException.class,
+                () -> seatService.generateSeats(1, 1, 0));
+        ResponseStatusException negativeRows = assertThrows(ResponseStatusException.class,
+                () -> seatService.generateSeats(1, -2, 1));
+
+        assertEquals(HttpStatus.BAD_REQUEST, zeroSeats.getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, negativeRows.getStatusCode());
+    }
+
+    @Test
+    void formatRowLabel_negativeIndex_throwsIllegalArgumentException() {
+        assertThrows(IllegalArgumentException.class, () -> SeatService.formatRowLabel(-1));
+    }
+
+    @Test
     void generateSeats_eventNotFound_throws404() {
         when(eventRepository.existsById(99)).thenReturn(false);
 

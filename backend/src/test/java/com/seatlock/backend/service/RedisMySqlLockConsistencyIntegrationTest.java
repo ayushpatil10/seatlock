@@ -604,4 +604,70 @@ class RedisMySqlLockConsistencyIntegrationTest {
         assertEquals("newer-lock-expire", redisTemplate.opsForValue().get(expireKey),
                 "Expiring a legacy NULL-token booking must never unconditionally delete Redis locks");
     }
+
+    @Test
+    void confirmBooking_mismatchedSeatEvent_throws400AndPreservesBookingSeatAndRedisLock() {
+        Event event1 = eventRepository.saveAndFlush(
+                new Event(null, "Event 1", "English", "Hall A", "2026-12-31"));
+        Event event2 = eventRepository.saveAndFlush(
+                new Event(null, "Event 2", "English", "Hall B", "2026-12-31"));
+        Seat seatInEvent1 = seatRepository.saveAndFlush(new Seat(null, event1.getId(), "M1", "AVAILABLE"));
+
+        Booking req = new Booking();
+        req.setEventId(event1.getId());
+        req.setSeatId(seatInEvent1.getId());
+        req.setIdempotencyKey("confirm-mismatch-integration");
+        Booking created = bookingService.createBooking(req);
+
+        // Inject an inconsistent booking.event_id pointing at event2 while seat belongs to event1
+        jdbcTemplate.update("UPDATE bookings SET event_id = ? WHERE id = ?",
+                event2.getId(), created.getId());
+
+        String lockKey = SeatLockService.lockKey(seatInEvent1.getId());
+        String expectedToken = redisTemplate.opsForValue().get(lockKey);
+        assertNotNull(expectedToken);
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> bookingService.confirmBooking(created.getId()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        assertTrue(ex.getReason().contains("Seat does not belong to this event"));
+        assertEquals("PENDING", bookingRepository.findById(created.getId()).orElseThrow().getStatus());
+        assertEquals("BOOKED", seatRepository.findById(seatInEvent1.getId()).orElseThrow().getStatus());
+        assertEquals(expectedToken, redisTemplate.opsForValue().get(lockKey));
+    }
+
+    @Test
+    void expireBooking_mismatchedSeatEvent_throws400AndPreservesBookingSeatAndRedisLock() {
+        Event event1 = eventRepository.saveAndFlush(
+                new Event(null, "Expire Event 1", "English", "Hall A", "2026-12-31"));
+        Event event2 = eventRepository.saveAndFlush(
+                new Event(null, "Expire Event 2", "English", "Hall B", "2026-12-31"));
+        Seat seatInEvent1 = seatRepository.saveAndFlush(new Seat(null, event1.getId(), "M2", "AVAILABLE"));
+
+        Booking req = new Booking();
+        req.setEventId(event1.getId());
+        req.setSeatId(seatInEvent1.getId());
+        req.setIdempotencyKey("expire-mismatch-integration");
+        Booking created = bookingService.createBooking(req);
+
+        jdbcTemplate.update(
+                "UPDATE bookings SET event_id = ?, created_at = ? WHERE id = ?",
+                event2.getId(),
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(15)),
+                created.getId());
+
+        String lockKey = SeatLockService.lockKey(seatInEvent1.getId());
+        String expectedToken = redisTemplate.opsForValue().get(lockKey);
+        assertNotNull(expectedToken);
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> bookingService.expireBooking(created.getId()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        assertTrue(ex.getReason().contains("Seat does not belong to this event"));
+        assertEquals("PENDING", bookingRepository.findById(created.getId()).orElseThrow().getStatus());
+        assertEquals("BOOKED", seatRepository.findById(seatInEvent1.getId()).orElseThrow().getStatus());
+        assertEquals(expectedToken, redisTemplate.opsForValue().get(lockKey));
+    }
 }

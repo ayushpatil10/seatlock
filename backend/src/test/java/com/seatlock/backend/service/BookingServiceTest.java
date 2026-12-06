@@ -639,6 +639,25 @@ class BookingServiceTest {
         verify(seatRepository).findByIdForUpdate(1);
     }
 
+    @Test
+    void confirmBooking_seatBelongsToDifferentEvent_throws400AndDoesNotSave() {
+        LocalDateTime recentTime = LocalDateTime.now().minusMinutes(3);
+        Booking pending = new Booking(1, 1, 10, "PENDING", recentTime, "key-confirm-mismatch");
+        Seat seatDifferentEvent = new Seat(1, 99, "A1", "BOOKED");
+
+        when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(seatDifferentEvent));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> bookingService.confirmBooking(1));
+
+        assertEquals(400, ex.getStatusCode().value());
+        assertTrue(ex.getReason().contains("Seat does not belong to this event"));
+        assertEquals("PENDING", pending.getStatus());
+        verify(bookingRepository, never()).existsBySeatIdAndStatusInAndIdNot(anyInt(), anyList(), anyInt());
+        verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
     // --- expireBooking tests ---
 
     @Test
@@ -847,6 +866,27 @@ class BookingServiceTest {
         verify(seatLockService, never()).releaseLock(anyInt(), anyString());
         verify(seatRepository, never()).save(any(Seat.class));
         verify(bookingRepository).save(pendingNullTime);
+    }
+
+    @Test
+    void expireBooking_seatBelongsToDifferentEvent_throws400AndDoesNotReleaseSeat() {
+        Booking pending = new Booking(1, 1, 10, "PENDING", LocalDateTime.now().minusMinutes(15), "key-exp-mismatch");
+        pending.setLockToken("token-exp-mismatch");
+        Seat seatDifferentEvent = new Seat(1, 99, "A1", "BOOKED");
+
+        when(bookingRepository.findByIdForUpdate(1)).thenReturn(Optional.of(pending));
+        when(seatRepository.findByIdForUpdate(1)).thenReturn(Optional.of(seatDifferentEvent));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> bookingService.expireBooking(1));
+
+        assertEquals(400, ex.getStatusCode().value());
+        assertTrue(ex.getReason().contains("Seat does not belong to this event"));
+        assertEquals("PENDING", pending.getStatus());
+        assertEquals("BOOKED", seatDifferentEvent.getStatus());
+        verifyNoInteractions(seatLockService);
+        verify(seatRepository, never()).save(any(Seat.class));
+        verify(bookingRepository, never()).save(any(Booking.class));
     }
 
     // --- cancelBooking tests ---

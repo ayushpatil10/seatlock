@@ -18,6 +18,9 @@ import java.util.Objects;
 @Service
 public class SeatService {
 
+    public static final int MAX_ROWS = 52;
+    public static final int MAX_SEATS_PER_ROW = 100;
+
     private final SeatRepository seatRepository;
     private final SeatLockService seatLockService;
     private final EventRepository eventRepository;
@@ -93,11 +96,15 @@ public class SeatService {
         if (eventId == null || eventId <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "eventId must be a positive integer");
         }
-        if (rows <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "rows must be a positive integer");
+        if (rows <= 0 || rows > MAX_ROWS) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "rows must be between 1 and " + MAX_ROWS);
         }
-        if (seatsPerRow <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "seatsPerRow must be a positive integer");
+        if (seatsPerRow <= 0 || seatsPerRow > MAX_SEATS_PER_ROW) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "seatsPerRow must be between 1 and " + MAX_SEATS_PER_ROW);
         }
         if (!eventRepository.existsById(eventId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Event not found with ID " + eventId);
@@ -109,13 +116,13 @@ public class SeatService {
                     "Seats have already been generated for event ID " + eventId);
         }
 
-        List<Seat> seats = new ArrayList<>();
+        List<Seat> seats = new ArrayList<>(rows * seatsPerRow);
         for (int row = 0; row < rows; row++) {
-            char rowName = (char) ('A' + row);
+            String rowLabel = formatRowLabel(row);
             for (int number = 1; number <= seatsPerRow; number++) {
                 Seat seat = new Seat();
                 seat.setEventId(eventId);
-                seat.setSeatNumber(rowName + String.valueOf(number));
+                seat.setSeatNumber(rowLabel + number);
                 seat.setStatus("AVAILABLE");
                 seats.add(seat);
             }
@@ -127,6 +134,19 @@ public class SeatService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Concurrent seat generation conflict: seats already exist for event ID " + eventId, e);
         }
+    }
+
+    static String formatRowLabel(int rowIndex) {
+        if (rowIndex < 0) {
+            throw new IllegalArgumentException("rowIndex must be non-negative");
+        }
+        StringBuilder label = new StringBuilder();
+        int index = rowIndex;
+        while (index >= 0) {
+            label.insert(0, (char) ('A' + (index % 26)));
+            index = (index / 26) - 1;
+        }
+        return label.toString();
     }
 
     @Transactional
