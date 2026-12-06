@@ -202,10 +202,71 @@ Sends the exact same payload (`seatId`, `eventId`, `idempotencyKey`) twice in im
 | Confirm | `POST /api/v1/bookings/{id}/confirm`  | POST   | 200 (400/409 = failure) |
 | Cancel  | `DELETE /api/v1/bookings/{id}`        | DELETE | 200             |
 
-Exercises the full customer journey from reservation to status polling to confirmation/cancellation:
-- **No Stranded Reservations:** Wrapped with defensive cleanup (`try...finally`) so that any
-  interrupted or failed scenario cancels the unconfirmed booking, ensuring zero orphan
-  `PENDING` bookings in the database.
+Exercises the full customer journey from reservation to status polling to confirmation (`lifecycle_confirm`) or cancellation (`lifecycle_cancel`):
+- **Strict Confirmation Reporting:** In `lifecycle_confirm()`, `409` on initial `POST /api/v1/bookings` is counted as an expected create conflict, whereas HTTP `400` or `409` on `POST /api/v1/bookings/{id}/confirm` is explicitly marked as a confirmation failure.
+- **Safe Cleanup:** When `lifecycle_confirm()` fails to confirm a booking, defensive cleanup inspects the booking status and cancels any remaining `PENDING` reservation (explicitly failing if cleanup `DELETE` fails).
+- **Pool Protection:** Because successful confirmations permanently consume seats, `lifecycle_confirm()` requires a dedicated `SEATLOCK_TEST_EVENT_ID` pool (or explicit `SEATLOCK_ALLOW_CONFIRMS=true`). `lifecycle_cancel()` is non-destructive and releases seats back to `AVAILABLE`.
+
+---
+
+## Verified Test Results — Dedicated Same-Seat Contention (Phase 4.2)
+
+### Test Configuration
+
+- **Users:** 50
+- **Spawn rate:** 50 users/second
+- **Runtime:** 30 seconds
+- **Graceful shutdown:** 10 seconds (`--stop-timeout 10`)
+- **Event ID:** 11 (`"Load Test Pool (Phase 4 Disposable)"`)
+- **Contention seat ID:** 43 (`A1`)
+
+```powershell
+cd load-test
+$env:NO_PROXY = "localhost,127.0.0.1"
+$env:SEATLOCK_TEST_EVENT_ID = "11"
+$env:SEATLOCK_CONTENTION_EVENT_ID = "11"
+$env:SEATLOCK_CONTENTION_SEAT_ID = "43"
+
+.\.venv\Scripts\locust.exe -f locustfile.py `
+  --host http://localhost:8080 `
+  --headless `
+  --tags contention `
+  --users 50 `
+  --spawn-rate 50 `
+  --run-time 30s `
+  --stop-timeout 10 `
+  --csv results/contention_run1
+```
+
+*(Setting `NO_PROXY=localhost,127.0.0.1` bypasses local proxy environment variables that can otherwise intercept `localhost` calls.)*
+
+### Observed Metrics (`results/contention_run1_*`)
+
+| Metric | Value |
+| ------ | ----- |
+| **Total HTTP requests (CSV)** | **1,608** (`1,104` `POST` + `504` `DELETE`) |
+| **HTTP failures / Exceptions** | **0** (`0.0 Failures/s`) |
+| **Aggregated throughput** | **57.15 requests/second** |
+| **Average response time** | **28.51 ms** (`POST`: `30.99 ms`, `DELETE`: `23.08 ms`) |
+| **Median response time (P50)** | **23 ms** |
+| **P95 response time** | **46 ms** |
+| **P99 response time** | **180 ms** |
+| **Maximum response time** | **282.46 ms** |
+| **CSV-recorded win-and-cancel cycles** | **504** |
+| **Additional graceful-shutdown win-and-cancel cycles** | **12** (completed during `--stop-timeout 10` drain) |
+| **Total DB booking-and-cancellation cycles** | **516** |
+| **Expected HTTP 409 conflicts (CSV)** | **600** (`1,104 POST - 504 wins`) |
+| **Cleanup failures** | **0** |
+| **Pending bookings after test** | **0** |
+| **Final Seat 43 status** | **`AVAILABLE`** (Redis `seat:lock:43` does not exist) |
+
+### Key Consistency & Architectural Observations
+
+- **CSV vs Graceful-Shutdown Cycle Count (`504` vs `516`):** `contention_run1_stats.csv` recorded `504` successful `POST` wins and `504` `[contention-release]` `DELETE` calls up to the 30-second runtime cutoff (`13:55:33`). During the `--stop-timeout 10` graceful drain window (`13:55:34.02`–`13:55:34.62`), `12` additional in-flight contention cycles (`bookings.id` `977–988`) completed both creation and cancellation in MySQL, totaling `516` clean `CANCELLED` cycles and leaving `0` stranded `PENDING` bookings.
+- **HTTP 409 Responses Are Expected Contention Outcomes:** All `600` HTTP `409 Conflict` responses among the CSV-recorded attempts represent losing racers properly rejected by Redis (`acquireLock`) or MySQL (`SELECT ... FOR UPDATE` seat status checks) while another user held Seat `43`.
+- **Why Redis Lock Keys Expire While Confirmed Seats Remain `BOOKED` in MySQL:**
+  `SeatLockService.acquireLock()` sets `seat:lock:{seatId}` in Redis with a fixed 10-minute (`600`-second) TTL (`LOCK_TTL_MINUTES = 10L`), matching the temporary `PENDING` hold window. When `BookingService.confirmBooking()` transitions a booking to `CONFIRMED`, MySQL persists `seat.status = "BOOKED"` and `booking.status = "CONFIRMED"` without extending or removing the ephemeral Redis key. Once 10 minutes elapse (as observed between `run1` at `13:41` and `contention_run1` verification at `13:56`, where `seat:lock:*` keys dropped to `0`), Redis naturally evicts expired keys via TTL while MySQL remains the durable source of truth: any subsequent booking or lock attempt acquires `FOR UPDATE` on the seat row, reads `status = "BOOKED"`, and safely rejects with `HTTP 409`.
+- **Scope & Limitations:** These measurements validate correctness, mutual exclusion, and zero stranded reservations on a single local Windows machine running Spring Boot, MySQL 8, and Redis 7 under 50 concurrent Locust users (`between(0.5, 2.0)` think-time) for 30 seconds; they do **not** establish unlimited scalability or multi-node production capacity.
 
 ---
 
